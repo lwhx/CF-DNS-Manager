@@ -84,6 +84,8 @@ const translations = {
         fallbackOrigin: '回退源',
         fallbackOriginPlaceholder: '例如 origin.example.com',
         updateFallback: '更新',
+        deleteFallback: '清除回退源',
+        confirmDeleteFallback: '确定要清除当前回退源吗？',
         fallbackStatus: '回退源状态',
         sslMethod: 'SSL 验证方法',
         sslType: '证书类型',
@@ -175,6 +177,8 @@ const translations = {
         tokenRequired: '请输入 API 令牌',
         verifyFailed: '令牌校验失败',
         invalidHostname: '主机名格式无效，不能包含空格或特殊字符，且不能以 - 开头或结尾',
+        saveResponseUnknown: '保存结果无法确认，请刷新列表后核对',
+        originSni: '源服务器 SNI',
         githubLogin: '使用 GitHub 登录',
         or: '或',
     },
@@ -239,6 +243,8 @@ const translations = {
         fallbackOrigin: 'Fallback Origin',
         fallbackOriginPlaceholder: 'e.g. origin.example.com',
         updateFallback: 'Update Fallback Origin',
+        deleteFallback: 'Clear Fallback Origin',
+        confirmDeleteFallback: 'Are you sure you want to clear the fallback origin?',
         fallbackStatus: 'Fallback Status',
         sslMethod: 'SSL Method',
         sslType: 'SSL Type',
@@ -327,6 +333,8 @@ const translations = {
         switchAccount: 'Switch Account',
         not_set: 'Not Set',
         invalidToken: 'Invalid API Token',
+        saveResponseUnknown: 'The save result could not be confirmed. Refresh and verify the list.',
+        originSni: 'Origin SNI',
         tokenRequired: 'API Token is required',
         verifyFailed: 'Token verification failed',
         githubLogin: 'Login with GitHub',
@@ -744,16 +752,19 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                 min_tls_version: '1.0'
             }
         },
-        custom_origin_server: ''
+        custom_origin_server: '',
+        custom_origin_sni: ''
     };
 
     const [showSaaSModal, setShowSaaSModal] = useState(false);
     const [editingSaaS, setEditingSaaS] = useState(null);
     const [newSaaS, setNewSaaS] = useState(initialSaaS);
+    const [saasSaving, setSaaSSaving] = useState(false);
 
     const startEditSaaS = (h) => {
         setEditingSaaS(h);
         const originValue = h.custom_origin_server || h.custom_origin || h.custom_origin_snihost || '';
+        const sniValue = h.custom_origin_sni || h.custom_origin_snihost || '';
         setNewSaaS({
             hostname: h.hostname,
             ssl: {
@@ -763,7 +774,8 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                     min_tls_version: h.ssl?.settings?.min_tls_version || '1.0'
                 }
             },
-            custom_origin_server: originValue
+            custom_origin_server: originValue,
+            custom_origin_sni: sniValue
         });
         setShowSaaSModal(true);
     };
@@ -817,14 +829,20 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
         setError(null);
         try {
             const res = await fetch(`/api/zones/${zone.id}/fallback_origin`, { headers: getHeaders() });
+            if (res.status === 401) {
+                if (logoutRef.current) logoutRef.current();
+                return;
+            }
             const data = await res.json();
-            if (data.result) {
+            if (res.ok && data.success && data.result) {
                 setFallback({
                     value: data.result.origin || '',
                     status: data.result.status || 'inactive'
                 });
-            } else {
+            } else if (res.ok && !data.result) {
                 setFallback({ value: '', status: 'not_set' });
+            } else {
+                showToast(data.errors?.[0]?.message || data.error || t('errorOccurred'), 'error');
             }
         } catch (e) {
             setFallback({ value: '', status: 'error' });
@@ -844,6 +862,10 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                 fetchFallback();
                 showToast(t('updateSuccess'));
             } else {
+                if (res.status === 401 && logoutRef.current) {
+                    logoutRef.current();
+                    return;
+                }
                 const data = await res.json().catch(() => ({}));
                 showToast(data.message || t('errorOccurred'), 'error');
             }
@@ -851,6 +873,33 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
             showToast(t('errorOccurred'), 'error');
         }
         setFallbackLoading(false);
+    };
+
+    const handleDeleteFallback = () => {
+        openConfirm(t('confirmTitle'), t('confirmDeleteFallback'), async () => {
+            setFallbackLoading(true);
+            try {
+                const res = await fetch(`/api/zones/${zone.id}/fallback_origin`, {
+                    method: 'DELETE',
+                    headers: getHeaders()
+                });
+                if (res.status === 401) {
+                    if (logoutRef.current) logoutRef.current();
+                    return;
+                }
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    setFallback({ value: '', status: 'not_set' });
+                    showToast(t('deleteSuccess'));
+                } else {
+                    showToast(data.errors?.[0]?.message || data.error || t('errorOccurred'), 'error');
+                }
+            } catch {
+                showToast(t('errorOccurred'), 'error');
+            } finally {
+                setFallbackLoading(false);
+            }
+        });
     };
 
     useEffect(() => {
@@ -909,19 +958,15 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
 
     const handleSaaSSubmit = async (e) => {
         e.preventDefault();
+        if (saasSaving) return;
         const hostname = newSaaS.hostname.trim();
 
         // Frontend validation: check hostname format before calling API
-        if (!hostname || hostname.length > 255) {
+        const hostnameLabels = hostname.toLowerCase().split('.');
+        if (!hostname || hostname.length > 255 || hostnameLabels.length < 2 || hostnameLabels.some(label =>
+            !label || label.length > 63 || label.startsWith('-') || label.endsWith('-') || !/^[a-z0-9-]+$/i.test(label)
+        )) {
             showToast(t('invalidHostname') || 'Invalid hostname', 'error');
-            return;
-        }
-        if (/[_~`!@#$%^*()=+{}[\]|\\;:'",<>/?]/.test(hostname) || /\s/.test(hostname)) {
-            showToast(t('invalidHostname') || 'Hostname contains invalid characters', 'error');
-            return;
-        }
-        if (hostname.startsWith('-') || hostname.endsWith('-')) {
-            showToast(t('invalidHostname') || 'Hostname cannot start or end with -', 'error');
             return;
         }
 
@@ -930,7 +975,7 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
 
         // Prepare payload correctly
         const payload = {
-            hostname,
+            hostname: hostname.toLowerCase(),
             ssl: {
                 method: newSaaS.ssl.method,
                 type: newSaaS.ssl.type,
@@ -943,12 +988,13 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
         if (newSaaS.custom_origin_server && newSaaS.custom_origin_server.trim()) {
             const origin = newSaaS.custom_origin_server.trim();
             payload.custom_origin_server = origin;
-            payload.custom_origin_snihost = origin;
+            payload.custom_origin_sni = newSaaS.custom_origin_sni?.trim() || origin;
         } else if (editingSaaS) {
             payload.custom_origin_server = null;
-            payload.custom_origin_snihost = null;
+            payload.custom_origin_sni = null;
         }
 
+        setSaaSSaving(true);
         try {
             const res = await fetch(url, {
                 method,
@@ -957,16 +1003,29 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
             });
 
             if (res.ok) {
+                const data = await res.json().catch(() => null);
+                if (!data) {
+                    showToast(t('saveResponseUnknown'), 'error');
+                    fetchHostnames();
+                    return;
+                }
                 setShowSaaSModal(false);
                 setEditingSaaS(null);
+                setNewSaaS(initialSaaS);
                 fetchHostnames();
                 showToast(editingSaaS ? t('updateSuccess') : t('addSuccess'));
             } else {
+                if (res.status === 401 && logoutRef.current) {
+                    logoutRef.current();
+                    return;
+                }
                 const data = await res.json().catch(() => ({}));
                 showToast(data.errors?.[0]?.message || data.message || t('errorOccurred'), 'error');
             }
         } catch (err) {
             showToast(t('errorOccurred'), 'error');
+        } finally {
+            setSaaSSaving(false);
         }
     };
 
@@ -1298,7 +1357,7 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                             )}
                             <button
                                 className="btn btn-outline"
-                                onClick={() => tab === 'dns' ? fetchDNS() : fetchHostnames()}
+                                onClick={() => tab === 'dns' ? fetchDNS() : Promise.all([fetchHostnames(), fetchFallback()])}
                                 disabled={loading}
                             >
                                 <RefreshCw size={16} className={loading ? 'spin' : ''} />
@@ -1489,6 +1548,16 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                                             >
                                                 {fallbackLoading ? <RefreshCw className="spin" size={14} /> : t('updateFallback')}
                                             </button>
+                                            {fallback.value && (
+                                                <button
+                                                    className="btn btn-outline"
+                                                    onClick={handleDeleteFallback}
+                                                    disabled={fallbackLoading}
+                                                    style={{ height: '36px', padding: '0 1rem', whiteSpace: 'nowrap', flexShrink: 0 }}
+                                                >
+                                                    {t('deleteFallback')}
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
                                 </div>
@@ -1525,7 +1594,7 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                                             <td>
                                                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                                                     <Server size={12} />
-                                                    <span>{h.custom_origin_server || h.custom_origin_snihost || h.custom_origin || t('defaultOrigin')}</span>
+                                                    <span>{h.custom_origin_server || h.custom_origin || h.custom_origin_sni || h.custom_origin_snihost || t('defaultOrigin')}</span>
                                                 </div>
                                             </td>
                                             <td>
@@ -1557,7 +1626,7 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                                             <div style={{ fontWeight: 600, fontSize: '0.9375rem', color: 'var(--text)', wordBreak: 'break-all', flex: 1 }}>{h.hostname}</div>
                                             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px', background: '#f8fafc', padding: '2px 6px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
                                                 <Server size={10} />
-                                                <span>{h.custom_origin_server || h.custom_origin_snihost || h.custom_origin || t('defaultOrigin')}</span>
+                                                <span>{h.custom_origin_server || h.custom_origin || h.custom_origin_sni || h.custom_origin_snihost || t('defaultOrigin')}</span>
                                             </div>
                                         </div>
 
@@ -1932,9 +2001,9 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                                         value={newSaaS.custom_origin_server ? 'custom' : 'default'}
                                         onChange={(e) => {
                                             if (e.target.value === 'default') {
-                                                setNewSaaS({ ...newSaaS, custom_origin_server: '' });
+                                                setNewSaaS({ ...newSaaS, custom_origin_server: '', custom_origin_sni: '' });
                                             } else {
-                                                setNewSaaS({ ...newSaaS, custom_origin_server: ' ' }); // space to trigger
+                                                setNewSaaS({ ...newSaaS, custom_origin_server: ' ', custom_origin_sni: '' }); // space to trigger
                                             }
                                         }}
                                         options={[
@@ -1943,13 +2012,21 @@ const ZoneDetail = ({ zone, zones, onSwitchZone, onRefreshZones, zonesLoading, a
                                         ]}
                                     />
                                     {newSaaS.custom_origin_server !== '' && (
-                                        <input
-                                            type="text"
-                                            value={newSaaS.custom_origin_server === ' ' ? '' : newSaaS.custom_origin_server}
-                                            onChange={e => setNewSaaS({ ...newSaaS, custom_origin_server: e.target.value })}
-                                            placeholder={t('originPlaceholder')}
-                                            required
-                                        />
+                                        <>
+                                            <input
+                                                type="text"
+                                                value={newSaaS.custom_origin_server === ' ' ? '' : newSaaS.custom_origin_server}
+                                                onChange={e => setNewSaaS({ ...newSaaS, custom_origin_server: e.target.value })}
+                                                placeholder={t('originPlaceholder')}
+                                                required
+                                            />
+                                            <input
+                                                type="text"
+                                                value={newSaaS.custom_origin_sni || ''}
+                                                onChange={e => setNewSaaS({ ...newSaaS, custom_origin_sni: e.target.value })}
+                                                placeholder={t('originSni')}
+                                            />
+                                        </>
                                     )}
                                 </div>
                             </div>

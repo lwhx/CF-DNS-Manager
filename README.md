@@ -11,6 +11,7 @@
 - 🚀 **边缘渲染**：基于 Cloudflare Pages Functions，全球极速响应
 - 🌐 **全能 DNS**：完整的 DNS 记录增删改查，支持批量操作
 - 🔒 **SSL for SaaS**：轻松管理自定义主机名 (Custom Horunstnames) 与回退源 (Fallback Origin)
+- 🧪 **回归测试**：覆盖自定义主机名和回退源接口的关键写入流程
 - 📁 **导入导出**：支持 DNS 记录的备份与快速迁移
 - 👥 **多账户支持**：支持配置多个 Cloudflare API Token，一键切换
 - 🔐 **三种登录方式**： 
@@ -143,6 +144,12 @@
    ```
 
 3. **访问地址**：`http://localhost:8788`
+
+### 运行回归测试
+
+```bash
+npm test
+```
 
 ---
 

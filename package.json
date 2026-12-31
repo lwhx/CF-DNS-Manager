@@ -1,13 +1,14 @@
 {
   "name": "cf-dns-manager",
   "private": true,
-  "version": "26.3.4",
+  "version": "26.3.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:wrangler": "wrangler pages dev --proxy 5173",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "jose": "^5.6.3",
